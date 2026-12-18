@@ -209,3 +209,122 @@ byId("product-select").addEventListener("change", showProduct);
 byId("quantity").addEventListener("input", showProduct);
 loadFoods();
 loadProducts();
+
+const scenarioColumns = ["scenario", "direct_m3_day", "power_kwh_day", "water_l_kwh"];
+const scenarioLabels = {
+  baseline: "baseline (기준)",
+  process: "process (공정 개선)",
+  electricity: "electricity (전력 조달 변경)",
+};
+const scenarioFmt = new Intl.NumberFormat("ko-KR", { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+
+function parseNonNegativeRequired(raw, rowIndex, scenarioName, fieldLabel) {
+  const trimmed = String(raw ?? "").trim();
+  if (trimmed === "") {
+    throw new Error(`${rowIndex}행(${scenarioName})의 ${fieldLabel} 값이 비어 있습니다.`);
+  }
+  const value = Number(trimmed);
+  if (!Number.isFinite(value)) {
+    throw new Error(`${rowIndex}행(${scenarioName})의 ${fieldLabel} 값("${trimmed}")이 올바른 숫자가 아닙니다.`);
+  }
+  if (value < 0) {
+    throw new Error(`${rowIndex}행(${scenarioName})의 ${fieldLabel} 값(${trimmed})은 음수일 수 없습니다.`);
+  }
+  return value;
+}
+
+function evaluateScenarios(rows) {
+  return rows.map((row, idx) => {
+    const rowNo = idx + 1;
+    const name = String(row.scenario ?? "").trim();
+    if (!name) throw new Error(`${rowNo}행의 scenario 이름이 비어 있습니다.`);
+    const D = parseNonNegativeRequired(row.direct_m3_day, rowNo, name, "공장 직접 소비(direct_m3_day)");
+    const E = parseNonNegativeRequired(row.power_kwh_day, rowNo, name, "구매 전력(power_kwh_day)");
+    const c = parseNonNegativeRequired(row.water_l_kwh, rowNo, name, "전력 물 소비계수(water_l_kwh)");
+    const I = (E * c) / 1000;
+    const T = D + I;
+    return { scenario: name, label: scenarioLabels[name] ?? name, D, E, c, I, T };
+  });
+}
+
+function renderScenarioTableAndChart(items) {
+  const tbody = byId("scenario-tbody");
+  tbody.replaceChildren(...items.map(item => {
+    const tr = document.createElement("tr");
+    tr.style.borderBottom = "1px solid #d9e2df";
+    tr.innerHTML =
+      `<td style="text-align:left;padding:0.55rem 0.6rem;font-weight:600;">${item.label}</td>` +
+      `<td style="text-align:right;padding:0.55rem 0.6rem;">${scenarioFmt.format(item.D)}</td>` +
+      `<td style="text-align:right;padding:0.55rem 0.6rem;">${scenarioFmt.format(item.I)}</td>` +
+      `<td style="text-align:right;padding:0.55rem 0.6rem;font-weight:700;">${scenarioFmt.format(item.T)}</td>`;
+    return tr;
+  }));
+
+  const maxVal = Math.max(100, ...items.map(item => item.T));
+  const yMax = Math.ceil(maxVal / 20) * 20;
+  const width = 620, height = 300;
+  const pad = { top: 30, right: 24, bottom: 52, left: 64 };
+  const plotW = width - pad.left - pad.right;
+  const plotH = height - pad.top - pad.bottom;
+  const step = plotW / items.length;
+  const barW = Math.min(84, step * 0.52);
+
+  let gridSvg = "";
+  const ticks = 5;
+  for (let k = 0; k <= ticks; k++) {
+    const val = (yMax / ticks) * k;
+    const y = pad.top + plotH - (val / yMax) * plotH;
+    gridSvg += `<line x1="${pad.left}" y1="${y}" x2="${width - pad.right}" y2="${y}" stroke="#dde5e2" stroke-dasharray="${k === 0 ? "0" : "3,3"}" />`;
+    gridSvg += `<text x="${pad.left - 8}" y="${y + 4}" text-anchor="end" font-size="12" fill="#445652">${scenarioFmt.format(val)}</text>`;
+  }
+
+  let barsSvg = "";
+  items.forEach((item, idx) => {
+    const cx = pad.left + step * idx + step / 2;
+    const x = cx - barW / 2;
+    const hD = (item.D / yMax) * plotH;
+    const hI = (item.I / yMax) * plotH;
+    const yD = pad.top + plotH - hD;
+    const yI = yD - hI;
+
+    barsSvg += `<rect x="${x}" y="${yD}" width="${barW}" height="${hD}" fill="#2b5d7c" rx="2" />`;
+    barsSvg += `<rect x="${x}" y="${yI}" width="${barW}" height="${hI}" fill="#b4532a" rx="2" />`;
+    if (hD >= 18) {
+      barsSvg += `<text x="${cx}" y="${yD + hD / 2 + 4}" text-anchor="middle" font-size="12" font-weight="600" fill="#ffffff">${scenarioFmt.format(item.D)}</text>`;
+    }
+    if (hI >= 18) {
+      barsSvg += `<text x="${cx}" y="${yI + hI / 2 + 4}" text-anchor="middle" font-size="12" font-weight="600" fill="#ffffff">${scenarioFmt.format(item.I)}</text>`;
+    }
+    barsSvg += `<text x="${cx}" y="${yI - 8}" text-anchor="middle" font-size="13" font-weight="700" fill="#193f37">${scenarioFmt.format(item.T)}</text>`;
+    barsSvg += `<text x="${cx}" y="${pad.top + plotH + 22}" text-anchor="middle" font-size="12" font-weight="600" fill="#1f2d2a">${item.label}</text>`;
+  });
+
+  byId("scenario-chart").innerHTML =
+    `<svg viewBox="0 0 ${width} ${height}" style="width:100%;max-width:640px;height:auto;display:block;" xmlns="http://www.w3.org/2000/svg">` +
+    gridSvg +
+    `<line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top + plotH}" stroke="#445652" stroke-width="1.2" />` +
+    `<line x1="${pad.left}" y1="${pad.top + plotH}" x2="${width - pad.right}" y2="${pad.top + plotH}" stroke="#445652" stroke-width="1.2" />` +
+    `<text x="16" y="${pad.top + plotH / 2}" text-anchor="middle" font-size="12" font-weight="600" fill="#193f37" transform="rotate(-90 16 ${pad.top + plotH / 2})">하루 담수 소비량 (m³/일)</text>` +
+    barsSvg +
+    `</svg>`;
+}
+
+async function loadScenarios() {
+  const statusEl = byId("scenario-load");
+  const contentEl = byId("scenario-content");
+  try {
+    const raw = await readTable("./data/scenarios.csv", scenarioColumns);
+    const items = evaluateScenarios(raw);
+    renderScenarioTableAndChart(items);
+    statusEl.hidden = true;
+    contentEl.hidden = false;
+  } catch (error) {
+    contentEl.hidden = true;
+    statusEl.hidden = false;
+    statusEl.style.color = "#b42318";
+    put("scenario-load", "시나리오 입력 오류: " + error.message);
+  }
+}
+
+window.__evaluateScenarios = evaluateScenarios;
+loadScenarios();
